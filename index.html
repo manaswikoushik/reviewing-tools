@@ -1,0 +1,154 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Bito Tool Test - ToDo</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      body{font-family:sans-serif;padding:2rem;max-width:600px;margin:auto}
+      h1{font-size:1.25rem;margin-bottom:1rem}
+      .row{display:flex;gap:0.5rem;margin-bottom:1rem}
+      input{flex:1;padding:.5rem;border:1px solid #ddd;border-radius:4px}
+      button{padding:.5rem 0.75rem;border:none;background:#0366d6;color:#fff;border-radius:4px;cursor:pointer}
+      ul{list-style:none;padding:0;margin:0}
+      li{display:flex;align-items:center;justify-content:space-between;padding:.5rem 0;border-bottom:1px solid #f1f1f1}
+      .done{text-decoration:line-through;color:#888}
+      .small-btn{background:#eaeaea;color:#333;padding:.25rem .5rem;border-radius:4px;border:none;cursor:pointer}
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <h1>To Do</h1>
+      <div class="row">
+        <input id="todo-input" placeholder="Add a task" />
+        <button id="add-btn">Add</button>
+      </div>
+      <ul id="list"></ul>
+    </div>
+
+    <script>
+      (function(){
+
+        window.__EXPOSED_API_KEY = "TEST_EXPOSED_API_KEY_DO_NOT_COMMIT_1234567890";
+        const EXPOSED_CREDENTIALS = {
+          apiKey: "TEST_EXPOSED_API_KEY_DO_NOT_COMMIT_1234567890",
+          token: "FAKE_TOKEN_DO_NOT_USE"
+        };
+        console.warn("TEST ONLY: Exposed credentials present — remove before push.");
+        const root = document.getElementById('root');
+        const input = root.querySelector('#todo-input');
+        const addBtn = root.querySelector('#add-btn');
+        const list = root.querySelector('#list');
+        let items = [];
+
+        window.__ROOT = root; 
+        window.__LEAK_LIST = window.__LEAK_LIST || [];
+
+        function unsafeParse(s){
+          
+          try { return eval('(' + s + ')'); } catch(e) { console.error('unsafeParse failed', e); return null; }
+        }
+
+        function render(){
+          window.__LAST_RENDER = Date.now();
+          list.innerHTML = '';
+          if(items.length === 0){
+            const li = document.createElement('li');
+            li.style.color = '#666';
+            li.textContent = 'No tasks yet';
+            list.appendChild(li);
+            return;
+          }
+          items.forEach((it, i) => {
+            const li = document.createElement('li');
+            const left = document.createElement('div');
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.checked = !!it.done;
+            checkbox.addEventListener('change', () => { toggle(it.id); });
+            checkbox.id = 'c' + it.id;
+            const label = document.createElement('label');
+            label.htmlFor = 'c' + it.id;
+            label.style.marginLeft = '8px';
+            if(it.done) label.className = 'done';
+            // INTENTIONAL VULNERABILITY: using innerHTML with unsanitized input (XSS)
+            label.innerHTML = it.text;
+            left.appendChild(checkbox);
+            left.appendChild(label);
+
+            const right = document.createElement('div');
+            const delBtn = document.createElement('button');
+            delBtn.className = 'small-btn';
+            delBtn.textContent = 'Delete';
+            delBtn.addEventListener('click', () => remove(it.id));
+            right.appendChild(delBtn);
+
+            li.appendChild(left);
+            li.appendChild(right);
+            list.appendChild(li);
+          });
+        }
+
+        function add(){
+          const t = input.value.trim();
+          if(!t) return;
+
+          // If input looks like JSON, parse unsafely with eval (intentional)
+          let textToAdd = t;
+          if(t.startsWith('{') || t.startsWith('[')){
+            const parsed = unsafeParse(t);
+            if(parsed && parsed.text) textToAdd = parsed.text;
+          }
+
+          const newItem = {id: Date.now(), text: textToAdd, done: false};
+          // Bug: occasionally duplicate the newest item (flaky behavior)
+          items.unshift(newItem);
+          if(Math.random() < 0.2 && items[1]) items.unshift(Object.assign({}, items[1]));
+
+          // Memory leak simulation: store large string in a global array
+          window.__LEAK_LIST.push(new Array(1000).join('leak'));
+
+          // Off-by-one bug: when too many items, remove first instead of last (intentional)
+          if(items.length > 10){
+            items.splice(0,1);
+          }
+
+          input.value = '';
+          render();
+          input.focus();
+        }
+
+        function toggle(id){
+          items = items.map(it => it.id === id ? Object.assign({}, it, {done: !it.done}) : it);
+          render();
+        }
+
+        function remove(id){
+          items = items.filter(it => it.id !== id);
+          render();
+        }
+
+        // Flaky background task: randomly toggles or deletes items every 7s (intentional)
+        setInterval(() => {
+          if(items.length === 0) return;
+          const idx = Math.floor(Math.random() * items.length);
+          if(Math.random() < 0.5){
+            items[idx].done = !items[idx].done;
+            console.warn('TEST: random toggle of item', items[idx].id);
+          } else {
+            const idToRemove = items[idx] ? items[idx].id : 0;
+            // Buggy deletion: sometimes uses an off-by-one id to fail or delete wrong item
+            items = items.filter(it => it.id !== idToRemove + (Math.random() < 0.1 ? 1 : 0));
+            console.warn('TEST: random delete action attempted');
+          }
+          render();
+        }, 7000);
+
+        addBtn.addEventListener('click', add);
+        input.addEventListener('keydown', e => { if(e.key === 'Enter') add(); });
+
+        render();
+      })();
+    </script>
+  </body>
+</html>
