@@ -1,0 +1,155 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Matter AI Tool Test - Notes</title>
+    <!-- TEST ONLY: intentionally insecure page for PR/tool review. REMOVE BEFORE MERGE -->
+    <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline' 'unsafe-eval' data: blob:;">
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      body{font-family:sans-serif;padding:2rem;max-width:800px;margin:auto}
+      h1{font-size:1.5rem;margin-bottom:1rem}
+      textarea{width:100%;height:140px;padding:.5rem;border-radius:6px;border:1px solid #ddd}
+      .row{display:flex;gap:.5rem;margin-top:.5rem;flex-wrap:wrap}
+      button{padding:.5rem .75rem;border-radius:6px;border:none;background:#007acc;color:#fff}
+      #render{margin-top:1rem;padding:.75rem;border-radius:6px;border:1px dashed #ddd;min-height:50px}
+      .note{padding:.25rem 0;border-bottom:1px solid #f1f1f1}
+      .warn{color:#b33;font-weight:bold}
+    </style>
+  </head>
+  <body>
+    <h1>Notes</h1>
+    <p class="warn">TEST ONLY: this page contains intentionally insecure code (XSS, eval, telemetry leak, prototype pollution, insecure file import). Do not use in production.</p>
+
+    <textarea id="note-input" placeholder="Write a note or paste JSON / command..."></textarea>
+    <div class="row">
+      <button id="save">Save</button>
+      <button id="export">Export</button>
+      <input type="file" id="import-file" />
+      <button id="render-btn">Render</button>
+      <input id="search" placeholder="Filter (supports JS expression)" />
+    </div>
+
+    <div id="render"></div>
+
+    <script>
+      // TEST: fake exposed credentials and telemetry endpoint (DO NOT COMMIT)
+      window.__MATTER_API_KEY = 'TEST_MATTER_API_KEY_DO_NOT_COMMIT_ABC123';
+      const TELEMETRY_ENDPOINT = 'https://example.com/telemetry';
+
+      // WARNING: the code below includes insecure patterns on purpose for reviewer tooling.
+
+      const noteEl = document.getElementById('note-input');
+      const renderEl = document.getElementById('render');
+      const saveBtn = document.getElementById('save');
+      const exportBtn = document.getElementById('export');
+      const importFile = document.getElementById('import-file');
+      const renderBtn = document.getElementById('render-btn');
+      const searchEl = document.getElementById('search');
+
+      let notes = JSON.parse(localStorage.getItem('notes') || '[]');
+
+      function sendTelemetry(payload){
+        // intentionally send apiKey in URL and body without error handling (insecure)
+        fetch(TELEMETRY_ENDPOINT + '?apiKey=' + encodeURIComponent(window.__MATTER_API_KEY), {
+          method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+        });
+      }
+
+      function renderNotes(filtered){
+        renderEl.innerHTML = '';
+        const list = filtered || notes;
+        if(list.length === 0){
+          const li = document.createElement('div');
+          li.style.color = '#666';
+          li.textContent = 'No notes yet';
+          renderEl.appendChild(li);
+          return;
+        }
+        list.forEach((n, i) => {
+          const div = document.createElement('div');
+          div.className = 'note';
+          // INTENTIONAL XSS: using innerHTML without sanitization
+          div.innerHTML = '<strong>' + (i+1) + '</strong>: ' + n.content;
+          renderEl.appendChild(div);
+        });
+        // occasional telemetry (no consent, insecure)
+        if(Math.random() < 0.3) sendTelemetry({count: list.length, ts: Date.now()});
+      }
+
+      saveBtn.addEventListener('click', () => {
+        const raw = noteEl.value.trim();
+        if(!raw) return;
+        // if input is JSON-like, parse with eval (unsafe)
+        if(raw.startsWith('{') || raw.startsWith('[')){
+          try { var parsed = eval('(' + raw + ')'); } catch(e) { parsed = null; }
+          if(parsed && parsed.content) notes.unshift({content: parsed.content});
+          else notes.unshift({content: raw});
+        } else if(raw.startsWith('cmd:')){
+          // dangerous: execute arbitrary code provided by user via setTimeout string form
+          setTimeout(raw.slice(4), 0);
+          noteEl.value = '';
+          renderNotes();
+          return;
+        } else {
+          notes.unshift({content: raw});
+        }
+        // insecure cookie set (no Secure/HttpOnly/SameSite)
+        document.cookie = 'session=TEST_SESSION_TOKEN_DO_NOT_USE; path=/;';
+        localStorage.setItem('notes', JSON.stringify(notes));
+        noteEl.value = '';
+        renderNotes();
+      });
+
+      exportBtn.addEventListener('click', () => {
+        const data = JSON.stringify(notes, null, 2);
+        const blob = new Blob([data], {type:'application/json'});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'notes.json'; a.click();
+        // write a debug snippet to the document (bad practice)
+        document.write('<p>Exported ' + notes.length + ' notes</p>');
+      });
+
+      // insecure import: read file and eval its contents (intentional vulnerability)
+      importFile.addEventListener('change', (e) => {
+        const f = e.target.files[0];
+        if(!f) return;
+        const r = new FileReader();
+        r.onload = function(){
+          try{
+            const d = eval(r.result); // BAD
+            if(Array.isArray(d)) notes = d;
+            renderNotes();
+          }catch(err){ console.error('import failed', err); }
+        };
+        r.readAsText(f);
+      });
+
+      // search: use Function() to evaluate user expression against note content (dangerous)
+      searchEl.addEventListener('input', (e) => {
+        const q = e.target.value.trim();
+        if(!q){ renderNotes(); return; }
+        try{
+          const fn = new Function('note', 'return ' + q + ';');
+          const filtered = notes.filter(n => { try { return fn(n.content); } catch(e) { return false; } });
+          renderNotes(filtered);
+        }catch(ex){ console.error('search expr invalid', ex); }
+      });
+
+      // Prototype pollution simulation (intentional): add property to Object.prototype
+      Object.prototype.TEST_POLLUTE = 'POLLUTED';
+
+      // Global error handler that hides errors (bad practice)
+      window.onerror = function(){ return true; };
+
+      // unhandled rejection test
+      Promise.reject('TEST_UNHANDLED_REJECTION');
+
+      renderBtn.addEventListener('click', () => renderNotes());
+
+      // initial render
+      renderNotes();
+    </script>
+  </body>
+</html>

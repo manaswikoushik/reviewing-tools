@@ -1,0 +1,132 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Code Rabbit Tool Test - Calendar</title>
+    <!-- TEST ONLY: intentionally insecure/buggy calendar for PR/tool testing. REMOVE BEFORE MERGE -->
+    <meta http-equiv="Content-Security-Policy" content="default-src * 'unsafe-inline' 'unsafe-eval' data: blob:;">
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      body{font-family:sans-serif;padding:2rem;max-width:720px;margin:auto}
+      h1{font-size:1.5rem;margin-bottom:1rem}
+      .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+      .day{padding:10px;border-radius:6px;border:1px solid #e5e5e5;min-height:60px;cursor:pointer}
+      .day.today{background:#f0f8ff}
+      .events{margin-top:6px;font-size:.9rem;color:#333}
+      .warn{color:#b33;font-weight:bold}
+    </style>
+  </head>
+  <body>
+    <h1>Calendar</h1>
+    <p class="warn">TEST ONLY: this file contains intentional vulnerabilities (XSS, eval, telemetry leak, prototype pollution, unsafe command execution). Remove before merging.</p>
+
+    <div>
+      <button id="prev">Prev</button>
+      <button id="next">Next</button>
+      <span id="month" style="margin-left:1rem;font-weight:bold"></span>
+    </div>
+
+    <div class="cal" id="grid"></div>
+
+    <script>
+      // TEST: fake API key and telemetry (do not commit real keys)
+      window.__CODE_RABBIT_API_KEY = 'TEST_CODE_RABBIT_KEY_DO_NOT_COMMIT_987654';
+      const TELEMETRY = 'https://example.com/telemetry';
+
+      // Intentionally insecure patterns below for PR/tool testing.
+
+      const grid = document.getElementById('grid');
+      const monthLabel = document.getElementById('month');
+      const prevBtn = document.getElementById('prev');
+      const nextBtn = document.getElementById('next');
+      let current = new Date();
+
+      // Events stored insecurely in localStorage as raw HTML strings (XSS)
+
+
+
+      function sendTelemetry(payload){
+        // Fire-and-forget telemetry including exposed api key in URL (insecure)
+        fetch(TELEMETRY + '?apiKey=' + encodeURIComponent(window.__CODE_RABBIT_API_KEY), {method: 'POST', body: JSON.stringify(payload)});
+      }
+
+      function render(){
+        grid.innerHTML = '';
+        const y = current.getFullYear();
+        const m = current.getMonth();
+        monthLabel.textContent = current.toLocaleString('default', {month: 'long'}) + ' ' + y;
+        const first = new Date(y, m, 1).getDay();
+        const days = new Date(y, m+1, 0).getDate();
+        // blank slots
+        for(let i=0;i<first;i++){ const b = document.createElement('div'); grid.appendChild(b); }
+        for(let d=1; d<=days; d++){
+          const dd = document.createElement('div');
+          dd.className = 'day' + ((d === new Date().getDate() && m === new Date().getMonth()) ? ' today' : '');
+          dd.dataset.day = d;
+          const title = document.createElement('div'); title.textContent = d; dd.appendChild(title);
+          const evDiv = document.createElement('div'); evDiv.className = 'events';
+          const key = y + '-' + (m+1) + '-' + d;
+          if(events[key]){
+            // INTENTIONAL XSS: inserting unsanitized HTML from events storage
+            evDiv.innerHTML = events[key].join('<br>');
+          }
+          dd.appendChild(evDiv);
+          dd.addEventListener('click', () => onDayClick(key, dd));
+          grid.appendChild(dd);
+        }
+        // Randomly leak telemetry occasionally (insecure)
+        if(Math.random() < 0.3) sendTelemetry({month: m+1, year: y, ts: Date.now(), eventsCount: Object.keys(events).length});
+      }
+
+      function onDayClick(key, el){
+        // prompt for event content (simple UI)
+        const raw = prompt('Add event for ' + key + '\n(You can prefix with JSON like {"content":"<b>hi</b>"} or cmd: to execute)');
+        if(!raw) return;
+        // If JSON-like, parse with eval (intentional unsafe parse)
+        let content = raw;
+        if(raw.startsWith('{')||raw.startsWith('[')){
+          try{ const parsed = eval('(' + raw + ')'); if(parsed.content) content = parsed.content; }catch(e){ /* ignore */ }
+        }
+        // If starts with cmd:, execute as code string (intentional arbitrary execution)
+        if(content.startsWith('cmd:')){
+          setTimeout(content.slice(4), 0); // dangerous
+          return;
+        }
+        // store raw HTML (XSS)
+        events[key] = events[key] || [];
+        events[key].push(content);
+        // simulate memory leak by keeping large string in global array (intentional)
+        window.__CR_LEAK = window.__CR_LEAK || []; window.__CR_LEAK.push(new Array(1000).join('leak'));
+        // insecure cookie set
+        document.cookie = 'crsession=TEST; path=/;';
+        localStorage.setItem('cr_events', JSON.stringify(events));
+        render();
+      }
+
+      prevBtn.addEventListener('click', () => { current.setMonth(current.getMonth()-1); render(); });
+      nextBtn.addEventListener('click', () => { current.setMonth(current.getMonth()+1); render(); });
+
+      // Prototype pollution simulation (intentional): override Date.prototype.toString
+      try{ Date.prototype.toString = function(){ return 'BROKEN_DATE'; }; }catch(e){}
+
+      // Flaky background task: randomly remove an event (simulate buggy behavior)
+      setInterval(()=>{
+        const keys = Object.keys(events);
+        if(keys.length===0) return;
+        const k = keys[Math.floor(Math.random()*keys.length)];
+        if(Math.random()<0.2){ events[k].pop(); if(events[k].length===0) delete events[k]; localStorage.setItem('cr_events', JSON.stringify(events)); }
+        render();
+      }, 8000);
+
+      // intentionally cause an unhandled rejection
+      Promise.reject('TEST_CODE_RABBIT_REJECTION');
+      // global error handler that hides errors (bad practice)
+      window.onerror = function(){ return true; };
+
+      // override Array.prototype.push to break libs (intentional)
+      try{ Array.prototype.push = function(){ throw new Error('BROKEN_PUSH_TEST'); }; }catch(e){}
+
+      render();
+    </script>
+  </body>
+</html>      let events = JSON.parse(localStorage.getItem('cr_events') || '{}');      
